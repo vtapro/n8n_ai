@@ -1,0 +1,238 @@
+{
+  "name": "Tóm tắt tin tức hàng ngày",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1",
+      "name": "7h sáng mỗi ngày",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Thêm/bớt nguồn RSS tại đây\nreturn [\n  { json: { source: 'VnExpress', url: 'https://vnexpress.net/rss/tin-moi-nhat.rss' } },\n  { json: { source: 'Tuổi Trẻ', url: 'https://tuoitre.vn/rss/tin-moi-nhat.rss' } },\n  { json: { source: 'Thanh Niên', url: 'https://thanhnien.vn/rss/home.rss' } },\n];"
+      },
+      "id": "a2",
+      "name": "Danh sách nguồn RSS",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "id": "a3",
+      "name": "Đọc RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        448,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX_PER_SOURCE = 20;\nconst HOURS = 24;\nconst SOURCES = { 'vnexpress.net': 'VnExpress', 'tuoitre.vn': 'Tuổi Trẻ', 'thanhnien.vn': 'Thanh Niên' };\n\nfunction parseDate(raw) {\n  const s = String(raw || '').trim();\n  // Tuổi Trẻ: \"12/26/2026 6:54:00 PM\" (giờ Việt Nam, không ghi múi giờ)\n  const m = s.match(/^(\\d+)\\/(\\d+)\\/(\\d{4}) (\\d+):(\\d+):(\\d+) (AM|PM)$/i);\n  if (m) {\n    const h = (Number(m[4]) % 12) + (m[7].toUpperCase() === 'PM' ? 12 : 0);\n    return Date.UTC(+m[3], +m[1] - 1, +m[2], h - 7, +m[5], +m[6]);\n  }\n  // Thanh Niên ghi năm 2 chữ số: \"Sat, 26 Dec 26 20:26:00 +0700\"\n  return Date.parse(s.replace(/^(\\w+, \\d+ \\w+) (\\d{2}) /, '$1 20$2 '));\n}\nconst clean = (t) => String(t || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim();\n\nconst cutoff = Date.now() - HOURS * 3600 * 1000;\nconst seen = new Set();\nconst groups = {};\nfor (const { json: a } of $input.all()) {\n  if (!a.link || !a.title || seen.has(a.link)) continue;\n  const time = parseDate(a.pubDate);\n  if (!(time >= cutoff)) continue;\n  seen.add(a.link);\n  const host = Object.keys(SOURCES).find((h) => a.link.includes(h));\n  const source = SOURCES[host] || 'Khác';\n  (groups[source] ||= []).push({ time, title: clean(a.title), text: clean(a.contentSnippet || a.content).slice(0, 300), link: a.link });\n}\nconst lines = [];\nconst counts = {};\nfor (const [source, list] of Object.entries(groups)) {\n  const top = list.sort((x, y) => y.time - x.time).slice(0, MAX_PER_SOURCE);\n  counts[source] = top.length;\n  lines.push('## ' + source);\n  for (const a of top) lines.push('- ' + a.title + '\\n  ' + a.text + '\\n  ' + a.link);\n}\nif (!lines.length) throw new Error('Không lấy được tin nào trong 24 giờ qua, hãy kiểm tra các nguồn RSS.');\nconst today = new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric' });\nreturn [{ json: { today, counts, articles: lines.join('\\n') } }];"
+      },
+      "id": "a4",
+      "name": "Lọc và gộp tin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst text = r.output || r.text || r.merged_response || (typeof r === 'string' ? r : JSON.stringify(r));\n\nif (!text) throw new Error('AI không trả về nội dung.');\n\nconst chunks = [];\nlet cur = '';\nfor (const line of text.split('\\n')) {\n  if (cur && (cur + '\\n' + line).length > 3500) { chunks.push(cur); cur = line; }\n  else cur = cur ? cur + '\\n' + line : line;\n}\nif (cur) chunks.push(cur);\n\nreturn chunks.map(c => ({ json: { text: c } }));"
+      },
+      "id": "a6",
+      "name": "Chia tin nhắn",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "7504435328",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "a7",
+      "name": "Gửi Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1472,
+        0
+      ],
+      "webhookId": "56ffd2eb-2d8b-4714-ba39-8186f77b517d",
+      "credentials": {
+        "telegramApi": {
+          "id": "T7DwhbtCiiYhg0Pn",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.articles }}",
+        "options": {
+          "systemMessage": "Bạn là biên tập viên tin tức. Hãy chọn 8-10 tin quan trọng nhất từ danh sách bài viết dưới đây và tóm tắt mỗi tin trong 2-3 câu. Trình bày dạng bản tin sáng gọn gàng."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        896,
+        0
+      ],
+      "id": "c1cba018-9d21-4926-9362-21bae3627239",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatDeepSeek",
+      "typeVersion": 1.1,
+      "position": [
+        976,
+        240
+      ],
+      "id": "61ea764c-055e-40bf-9f0c-8a59ba60a5e0",
+      "name": "DeepSeek Chat Model",
+      "credentials": {
+        "deepSeekApi": {
+          "id": "972cSgsHnhQiDLND",
+          "name": "DeepSeek account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "7h sáng mỗi ngày": {
+      "main": [
+        [
+          {
+            "node": "Danh sách nguồn RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Danh sách nguồn RSS": {
+      "main": [
+        [
+          {
+            "node": "Đọc RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đọc RSS": {
+      "main": [
+        [
+          {
+            "node": "Lọc và gộp tin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lọc và gộp tin": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chia tin nhắn": {
+      "main": [
+        [
+          {
+            "node": "Gửi Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DeepSeek Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Chia tin nhắn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "versionId": "14bc6bdd-5791-4bb7-bbb9-eadc976d6053",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f8c78f28544114f0c5d5c3bb7378a3ec785fbdf20dfaea89cabeeaeff2bc17a8"
+  },
+  "nodeGroups": [],
+  "id": "G3sbkk0yF40aD0qY",
+  "tags": []
+}
