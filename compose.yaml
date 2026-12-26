@@ -1,0 +1,39 @@
+# Kiểm tra Docker
+docker --version
+docker compose version
+
+# Tạo thư mục cho n8n
+mkdir "$HOME\n8n-local" -Force
+cd "$HOME\n8n-local"
+
+# Tạo file cấu hình (dán nguyên khối, rồi nhấn Enter)
+@'
+services:
+  n8n:
+    image: n8nio/n8n
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - GENERIC_TIMEZONE=Asia/Ho_Chi_Minh
+    volumes:
+      - n8n_data:/home/node/.n8n
+volumes:
+  n8n_data:
+'@ | Set-Content compose.yml -Encoding ascii
+
+# cat compose.yml
+cat compose.yml
+
+# Tải và chạy n8n (lần đầu phải tải, khi dựng bạn tua nhanh đoạn này)
+docker compose up -d
+
+# Kiểm tra n8n đang chạy
+docker compose ps
+
+# Mở n8n
+http://localhost:5678
+
+
