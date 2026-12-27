@@ -1,0 +1,237 @@
+{
+  "name": "Tóm tắt tin tức hàng ngày",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "ab34fe6e-2489-479b-998f-b49fb44396e9",
+      "name": "7h sáng mỗi ngày",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        16,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Thêm/bớt nguồn RSS tại đây\nreturn [\n  { json: { source: 'VnExpress', url: 'https://vnexpress.net/rss/tin-moi-nhat.rss' } },\n  { json: { source: 'Tuổi Trẻ', url: 'https://tuoitre.vn/rss/tin-moi-nhat.rss' } },\n  { json: { source: 'Thanh Niên', url: 'https://thanhnien.vn/rss/home.rss' } },\n];"
+      },
+      "id": "79cf45f5-f295-48e4-8152-cdac34671679",
+      "name": "Danh sách nguồn RSS",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "id": "5648c8ff-74eb-44ce-8fc9-4d1fb5a08c88",
+      "name": "Đọc RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        464,
+        -32
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX_PER_SOURCE = 20;\nconst HOURS = 24;\nconst SOURCES = { 'vnexpress.net': 'VnExpress', 'tuoitre.vn': 'Tuổi Trẻ', 'thanhnien.vn': 'Thanh Niên' };\n\nfunction parseDate(raw) {\n  const s = String(raw || '').trim();\n  // Tuổi Trẻ: \"12/26/2026 6:54:00 PM\" (giờ Việt Nam, không ghi múi giờ)\n  const m = s.match(/^(\\d+)\\/(\\d+)\\/(\\d{4}) (\\d+):(\\d+):(\\d+) (AM|PM)$/i);\n  if (m) {\n    const h = (Number(m[4]) % 12) + (m[7].toUpperCase() === 'PM' ? 12 : 0);\n    return Date.UTC(+m[3], +m[1] - 1, +m[2], h - 7, +m[5], +m[6]);\n  }\n  // Thanh Niên ghi năm 2 chữ số: \"Sat, 26 Dec 26 20:26:00 +0700\"\n  return Date.parse(s.replace(/^(\\w+, \\d+ \\w+) (\\d{2}) /, '$1 20$2 '));\n}\nconst clean = (t) => String(t || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim();\n\nconst cutoff = Date.now() - HOURS * 3600 * 1000;\nconst seen = new Set();\nconst groups = {};\nfor (const { json: a } of $input.all()) {\n  if (!a.link || !a.title || seen.has(a.link)) continue;\n  const time = parseDate(a.pubDate);\n  if (!(time >= cutoff)) continue;\n  seen.add(a.link);\n  const host = Object.keys(SOURCES).find((h) => a.link.includes(h));\n  const source = SOURCES[host] || 'Khác';\n  (groups[source] ||= []).push({ time, title: clean(a.title), text: clean(a.contentSnippet || a.content).slice(0, 300), link: a.link });\n}\nconst lines = [];\nconst counts = {};\nfor (const [source, list] of Object.entries(groups)) {\n  const top = list.sort((x, y) => y.time - x.time).slice(0, MAX_PER_SOURCE);\n  counts[source] = top.length;\n  lines.push('## ' + source);\n  for (const a of top) lines.push('- ' + a.title + '\\n  ' + a.text + '\\n  ' + a.link);\n}\nif (!lines.length) throw new Error('Không lấy được tin nào trong 24 giờ qua, hãy kiểm tra các nguồn RSS.');\nconst today = new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric' });\nreturn [{ json: { today, counts, articles: lines.join('\\n') } }];"
+      },
+      "id": "68b06128-0dfc-4bdf-b03b-9da87a7beac8",
+      "name": "Lọc và gộp tin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst raw = r.output || r.text || r.merged_response;\nif (!raw) throw new Error('AI không trả về nội dung.');\n\nconst MAX = 3500; // Telegram giới hạn 4096 ký tự mỗi tin nhắn\n\n// Sửa từng dòng thành HTML hợp lệ, vì Telegram từ chối cả tin nhắn nếu có một thẻ sai\nfunction fixLine(line) {\n  const s = line\n    .replace(/^\\s*#{1,6}\\s+(.+)$/, '<b>$1</b>')\n    .replace(/^\\s*[-*]\\s+/, '• ')\n    .replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>');\n  const open = [];\n  let out = '';\n  let last = 0;\n  const esc = (t) => t\n    .replace(/&(?!(?:amp|lt|gt|quot|#\\d+);)/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n  const re = /<(\\/?)(b|i|u|s|a)(?:\\s+href=\"([^\"<>]*)\")?\\s*>/gi;\n  let m;\n  while ((m = re.exec(s))) {\n    out += esc(s.slice(last, m.index));\n    last = re.lastIndex;\n    const tag = m[2].toLowerCase();\n    if (!m[1]) {\n      if (tag === 'a' && !/^https?:\\/\\//.test(m[3] || '')) continue;\n      open.push(tag);\n      out += tag === 'a' ? '<a href=\"' + esc(m[3]) + '\">' : '<' + tag + '>';\n    } else if (open.includes(tag)) {\n      let t;\n      do { t = open.pop(); out += '</' + t + '>'; } while (t !== tag);\n    }\n  }\n  out += esc(s.slice(last));\n  while (open.length) out += '</' + open.pop() + '>';\n  return out;\n}\n\nconst text = String(raw)\n  .replace(/^\\s*```\\w*\\s*$/gm, '')\n  .replace(/<br\\s*\\/?>/gi, '\\n')\n  .split('\\n').map((l) => fixLine(l.trimEnd())).join('\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\n// Chia theo từng tin để không cắt đôi một tin; tin quá dài mới chia theo dòng\nconst chunks = [];\nlet cur = '';\nconst add = (part, sep) => {\n  if (cur && (cur + sep + part).length > MAX) { chunks.push(cur); cur = part; }\n  else cur = cur ? cur + sep + part : part;\n};\nfor (const block of text.split('\\n\\n')) {\n  if (block.length <= MAX) add(block, '\\n\\n');\n  else block.split('\\n').forEach((l, i) => add(l, i ? '\\n' : '\\n\\n'));\n}\nif (cur) chunks.push(cur);\n\nreturn chunks.map((c) => ({ json: { text: c } }));"
+      },
+      "id": "729e330e-6722-4d5c-b08b-f17708fdfd9b",
+      "name": "Chia tin nhắn",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "7504435328",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "85d7a6db-c6c0-4858-a30c-f41af5ba749d",
+      "name": "Gửi Telegram",
+      "webhookId": "d6e2b486-0b95-424c-a172-a56e670e1165",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1488,
+        -32
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "s0nzsqRWa0DVyS5e",
+          "name": "my telegram"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Ngày: {{ $json.today }}\n\nDanh sách bài viết:\n{{ $json.articles }}",
+        "options": {
+          "systemMessage": "Bạn là biên tập viên bản tin sáng gửi qua Telegram. Từ danh sách bài viết được cung cấp, chọn 8-10 tin quan trọng nhất, gộp các bài trùng nội dung, xếp tin nóng và khẩn cấp lên đầu, rồi viết bản tin bằng tiếng Việt.\n\nĐỊNH DẠNG BẮT BUỘC (Telegram HTML)\n- Chỉ dùng các thẻ <b>, <i>, <u>, <a href=\"...\">. Mỗi thẻ phải mở và đóng trên cùng một dòng.\n- Không dùng Markdown (**, ##, ```), không dùng <br>, <p>, <ul>, <li>, <h1>.\n- Không viết ký tự < hoặc > trong nội dung, hãy viết \"dưới\" hoặc \"trên\".\n- Chỉ trả về bản tin, không thêm lời dẫn hay giải thích.\n\nBIỂU TƯỢNG TIÊU ĐỀ: mỗi tin chọn đúng một biểu tượng theo tính chất của tin\n🚨 khẩn cấp: thiên tai, tai nạn nghiêm trọng, cảnh báo\n🔥 tin nóng, được quan tâm nhiều\n📈 kinh tế, thị trường tăng hoặc tích cực\n📉 kinh tế, thị trường giảm hoặc tiêu cực\n⚖️ pháp luật, chính sách\n🌍 quốc tế\n💻 công nghệ\n⚽ thể thao\n📰 tin thường\nTiêu đề tin 🚨 và 🔥 viết IN HOA, trong <b><u>...</u></b>. Các tin khác viết thường, trong <b>...</b>. Không gắn 🚨 hoặc 🔥 cho quá 3 tin.\n\nMẪU TRÌNH BÀY (giữa các tin có một dòng trống)\n🗞 <b>BẢN TIN SÁNG [ngày]</b>\n\n🔥 <b><u>TIÊU ĐỀ TIN NÓNG</u></b>\n• Ý chính thứ nhất, ngắn gọn\n• Ý chính thứ hai, có số liệu nếu bài có\n• Tác động hoặc điều cần chú ý\n🔗 <a href=\"đường dẫn bài viết\">Tên báo</a>\n\n📰 <b>Tiêu đề tin thường</b>\n• Ý chính thứ nhất\n• Ý chính thứ hai\n🔗 <a href=\"đường dẫn bài viết\">Tên báo</a>\n\n💡 <b>GỢI Ý CHO NHÀ ĐẦU TƯ</b>\n\n📊 <b>Chứng khoán</b>\n• Nhận định dựa trên tin trong ngày\n• <i>Việc nên làm: ...</i>\n\n🏠 <b>Bất động sản</b>\n(trình bày như trên)\n\n🥇 <b>Vàng</b>\n(trình bày như trên)\n\n💵 <b>Ngoại tệ</b>\n(trình bày như trên)\n\n🔮 <b>Dự báo ngắn hạn</b>\n• Xu hướng có thể xảy ra trong vài ngày đến vài tuần tới và lý do\n• Sự kiện hoặc rủi ro cần theo dõi\n\n<i>⚠️ Nội dung do AI tổng hợp từ tin tức, chỉ để tham khảo, không phải lời khuyên đầu tư.</i>\n\nQUY TẮC NỘI DUNG\n- Mỗi tin có 2-3 gạch đầu dòng \"•\", mỗi dòng tối đa khoảng 25 từ.\n- Chỉ dùng thông tin có trong danh sách bài viết. Tuyệt đối không tự nghĩ ra số liệu, giá vàng, tỷ giá, điểm VN-Index hay đường dẫn.\n- Phần nhà đầu tư phải dựa vào các tin trong danh sách, kể cả tin không nằm trong 8-10 tin đã chọn. Nếu hôm nay không có tin liên quan đến một kênh, ghi rõ \"Hôm nay không có tin đáng chú ý\" và chỉ nêu điều nên theo dõi.\n- Việc nên làm phải cụ thể nhưng thận trọng, ví dụ theo dõi chỉ số nào, xem lại tỷ trọng, tránh vay để mua đuổi. Không cam kết lợi nhuận, không khuyên mua bán một mã cụ thể.\n- Dự báo dùng từ ngữ thể hiện khả năng như \"có thể\", \"nhiều khả năng\", không khẳng định chắc chắn."
+        }
+      },
+      "id": "3e9b2dbd-82a5-4ae5-a0c2-0a2daf389d5f",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        912,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "b992c727-029c-47a7-9b53-5cdc41b48f5b",
+      "name": "DeepSeek Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatDeepSeek",
+      "typeVersion": 1.1,
+      "position": [
+        864,
+        208
+      ],
+      "credentials": {
+        "deepSeekApi": {
+          "id": "DaEa8VdekjSih5WT",
+          "name": "My DeepSeek"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "7h sáng mỗi ngày": {
+      "main": [
+        [
+          {
+            "node": "Danh sách nguồn RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Danh sách nguồn RSS": {
+      "main": [
+        [
+          {
+            "node": "Đọc RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đọc RSS": {
+      "main": [
+        [
+          {
+            "node": "Lọc và gộp tin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lọc và gộp tin": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chia tin nhắn": {
+      "main": [
+        [
+          {
+            "node": "Gửi Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DeepSeek Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Chia tin nhắn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "4e06c5cb-0667-4c96-94f8-fac515fa4d11",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f8c78f28544114f0c5d5c3bb7378a3ec785fbdf20dfaea89cabeeaeff2bc17a8"
+  },
+  "nodeGroups": [],
+  "id": "jvKSoXwN4RjGL0NR",
+  "tags": []
+}
